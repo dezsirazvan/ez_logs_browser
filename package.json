@@ -1,6 +1,6 @@
 {
   "name": "@ezlogs/browser",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Tells EZLogs when your app's Supabase calls fail. Sends no login, no password, no data (a failed sign-in names the email typed). Never breaks your app.",
   "type": "module",
   "exports": {

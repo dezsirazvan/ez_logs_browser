@@ -112,6 +112,22 @@ describe("@ezlogs/browser", () => {
     expect(JSON.parse(String(post.init?.body)).key).toBe("ezlpub_test");
   });
 
+  it("names the row a refused change was about by its id filter alone: never another filter, a value or a read's id", async () => {
+    const fake = await setup(async (url) => settingsOk(url) ?? json(403, { code: "42501" }));
+    const row = "1FA4EEB7-22BC-4B24-8D5F-12BD220D14A8";
+    await fake.w.fetch(`${SUPABASE}/rest/v1/bookings?id=eq.${row}&status=eq.confirmed`, { method: "PATCH", body: JSON.stringify({ note: "Secret" }) });
+    await fake.w.fetch(`${SUPABASE}/rest/v1/bookings?id=eq.42`, { method: "DELETE" }); // a number: never sent
+    await fake.w.fetch(`${SUPABASE}/rest/v1/bookings?id=eq.jane%40example.com`, { method: "PATCH" }); // not a database id
+    await fake.w.fetch(`${SUPABASE}/rest/v1/bookings?id=in.(1,2)`, { method: "PATCH" }); // several rows
+    await fake.w.fetch(`${SUPABASE}/rest/v1/bookings?id=eq.7&id=eq.8`, { method: "PATCH" });
+    await fake.w.fetch(`${SUPABASE}/rest/v1/bookings?id=eq.9`); // a read
+    await fake.w.fetch(`${SUPABASE}/rest/v1/bookings?user_id=eq.10`, { method: "PATCH" }); // another filter
+    await flush();
+    // Only the change to one row by its UUID names it (the others are the same failure, sent once).
+    expect(fake.reports().map((r) => r.record_id).filter(Boolean)).toEqual([row.toLowerCase()]);
+    expect(JSON.stringify(fake.reports())).not.toMatch(/Secret|confirmed|jane|"10"|"9"/);
+  });
+
   it("keeps only the table, function or bucket of a path: never a file name or an id", async () => {
     const fake = await setup(async (url) => settingsOk(url) ?? json(500, {}));
     await fake.w.fetch(`${SUPABASE}/storage/v1/object/avatars/u1/passport%20scan.png`, { method: "POST" });

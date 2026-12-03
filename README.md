@@ -16,12 +16,13 @@ with the EZLogs database install, which records what your app changed and who di
 | Sent, only for a call that failed, a sign-out, or a click's write to your server code (below) | Never sent |
 |---|---|
 | the method (`POST`, `PATCH`, …) | login tokens or any other credential |
-| the table, function or bucket the call was for | passwords, names, ids, any other email |
+| the table, function or bucket the call was for | passwords, names, any other id or email |
 | the status (`409`, or `0` when there was no answer) | error messages (they can quote what was typed) |
-| Supabase's error code (`23505`, `invalid_credentials`) | request or response bodies, query strings, file names |
+| Supabase's error code (`23505`, `invalid_credentials`) | request or response bodies, query strings (except the one id below), file names |
 | the time, and the id of the click it belongs to | your Supabase API key |
 | the Supabase session id (below) | |
 | for a failed sign-in, sign-up, sign-in link or password reset: the email typed into it, so you see which account was tried | |
+| for a failed change to one row by its id (`PATCH`/`PUT`/`DELETE` with `?id=eq.<id>`): that database id when it is a UUID or a ULID (never a number), so the failure shows on that record's page | |
 
 It reads no request body, except the `email` field of a failed account call (never its password).
 Successful calls are not reported, except a sign-out and one more: a click's write (`POST`, `PUT`,

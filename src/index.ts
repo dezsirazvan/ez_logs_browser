@@ -24,9 +24,11 @@
  * with it), and EZLogs names the person only when your database recorded that session.
  *
  * What it never sends: login tokens or any other credential, passwords, error messages, request or
- * response bodies, query strings, file names. The one exception, so you see which account was tried:
+ * response bodies, query strings, file names. Two exceptions, so you see what a failure was about:
  * when a sign-in, sign-up, sign-in link or password reset call fails, the email typed into it (read
- * from that call's own JSON body, the `email` field only; never the password).
+ * from that call's own JSON body, the `email` field only; never the password); and when a change to
+ * one row by its id fails (PATCH, PUT or DELETE with `?id=eq.<id>`), that id when it is a database id
+ * (UUID, number, ULID), so the failure shows on that record's page. Never another filter or a value.
  *
  * One click, one action: in the two seconds after a click, a form submit or Enter, it adds one
  * `x-correlation-id` header to your app's Supabase calls, so EZLogs groups that click's changes and
@@ -70,6 +72,7 @@ interface Report {
   correlation_id?: string;
   session_id?: string;
   account?: string; // a failed account call: the email typed into it
+  record_id?: string; // a failed change to one row by its id: that id, never another filter or value
   at: string;
 }
 
@@ -92,6 +95,7 @@ interface Call {
   server: boolean; // the app's own server code: a server function, or an Edge Function
   sessionId?: string;
   account?: string;
+  recordId?: string; // a change to one row named by its id (?id=eq.<id>): the record it was about
   correlationId?: string;
   gesture?: { until: number; inflight: number };
 }
@@ -122,6 +126,8 @@ const TABLE = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
 const ID_PARAM = /^(?:id|uuid|[A-Za-z][A-Za-z0-9]*(?:Id|ID|Uuid|UUID)|[a-z][a-z0-9]*_(?:id|uuid))$/;
 // ...whose value is a database id (UUID, number, ULID): only then is it sent, so the page names its
 // record. A name, a slug or a phone number never passes both.
+// A refused row's id worth sending: a UUID or a ULID, never a number.
+const ROW_ID = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9A-HJKMNP-TV-Z]{26})$/i;
 const RECORD_ID = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d{1,19}|[0-9A-HJKMNP-TV-Z]{26})$/i;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -207,7 +213,8 @@ function start(w: Window, key: string, supabaseOrigin: string, endpoint: string,
     const now = Date.now();
     // A retry loop within one click is one report; the same failure on another click is reported.
     // A retry may fail differently each time (no answer, then a 500): the status counts by class.
-    const repeat = `${r.kind} ${r.method} ${r.path} ${Math.floor(r.status / 100)} ${r.code ?? ""} ${r.correlation_id ?? ""}`;
+    // A change to another row is another failure.
+    const repeat = `${r.kind} ${r.method} ${r.path} ${Math.floor(r.status / 100)} ${r.code ?? ""} ${r.correlation_id ?? ""} ${r.record_id ?? ""}`;
     if ((recent.get(repeat) ?? 0) > now - REPEAT_MS) return;
     recent.set(repeat, now);
     if (recent.size > 200) recent.clear();
@@ -435,7 +442,21 @@ function describe(w: Window, supabaseOrigin: string, input: RequestInfo | URL, i
     const account = emailOf(init?.body);
     if (account) call.account = account;
   }
+  const recordId = supabase ? rowIdOf(method, url) : undefined;
+  if (recordId) call.recordId = recordId;
   return call;
+}
+
+// A change to one row of a table by its id (PATCH, PUT or DELETE on /rest/v1/<table>?id=eq.<id>):
+// that id, when it is a UUID or a ULID (a number is never sent: anyone can count through numbers, so
+// EZLogs would not keep it), so a refused change names the record it was about. Only the `id` filter,
+// and only one; never another filter, a value or the body.
+function rowIdOf(method: string, url: URL): string | undefined {
+  if (!/^(?:PATCH|PUT|DELETE)$/.test(method) || !/^\/rest\/v1\/[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(url.pathname)) return undefined;
+  const ids = url.searchParams.getAll("id");
+  const id = ids.length === 1 ? ids[0]!.match(/^eq\.(.+)$/)?.[1] : undefined;
+  if (!id || !ROW_ID.test(id)) return undefined;
+  return UUID.test(id) ? id.toLowerCase() : id;
 }
 
 // Account calls whose failure names the account tried: a password sign-in, a sign-up, a sign-in link,
@@ -501,7 +522,7 @@ function onResponse(call: Call, response: Response, report: (r: Report) => void)
 function failure(call: Call, status: number, code: string | undefined): Report {
   const safeCode = code && /^[A-Za-z0-9_]{1,60}$/.test(code) ? code : undefined;
   return { kind: "failure", method: call.method, path: call.path, status, code: safeCode, correlation_id: call.correlationId,
-           session_id: call.sessionId, account: call.account, at: new Date().toISOString() };
+           session_id: call.sessionId, account: call.account, record_id: call.recordId, at: new Date().toISOString() };
 }
 
 function correlationId(): string {

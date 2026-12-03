@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.5.0] — 2026-12-02
+
+### Added
+- **A refused change names the record it was about.** When a change to one row by its id fails (PATCH, PUT or DELETE to `/rest/v1/<table>?id=eq.<id>`), the report carries that id (`record_id`) when it is a UUID or a ULID (never a number), so EZLogs shows the failure on that record's page and can say what led to it ("It started when Elena marked booking 'Intro call' as cancelled"). Only the `id` filter, and only when there is exactly one; never another filter, a value or the body. EZLogs keeps it only for a UUID or ULID, from a signed-in person your database recorded, when your database already gave that id to that table (a number is never sent: anyone can count through numbers).
+- Two refused changes to different rows in one click are two reports (a retry on the same row is still one).
+
 ## [0.4.1] — 2026-11-22
 
 ### Added
