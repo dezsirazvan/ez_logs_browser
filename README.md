@@ -25,11 +25,14 @@ with the EZLogs database install, which records what your app changed and who di
 | for a failed change to one row by its id (`PATCH`/`PUT`/`DELETE` with `?id=eq.<id>`): that database id when it is a UUID or a ULID (never a number), so the failure shows on that record's page | |
 
 It reads no request body, except the `email` field of a failed account call (never its password).
-Successful calls are not reported, except a sign-out and one more: a click's write (`POST`, `PUT`,
-`PATCH`, `DELETE`; never a read) to your app's own server functions (`/_serverFn/…`) that
-@ezlogs/server answered as wrapped. For that one it sends the method, the path `/_serverFn` (never
-which function), the status, the time, the id the server's work used and the session id, so the
-work the server did reads as that person's. A call your
+Successful calls are not reported, except a sign-out and one more: a click's call to your app's own
+server code (`/_serverFn/…`, or an Edge Function; a `GET` only to an Edge Function, never `HEAD`)
+that @ezlogs/server answered as wrapped. For that one it sends the method, the path (`/_serverFn`, never which function; an Edge
+Function's name), the status, the time, the id the server's work used and the session id. EZLogs
+decides from what that work did, never from the method: a write (a row changed, an email sent, a
+payment made) reads as that person's; work that only read is tied to them only when you turned page
+views on. A failed call to that server code carries the same id (0.5.1), so the failure and the
+outside call behind it read as one action. A call your
 app cancelled (navigation, unmount, an abort signal) is not a failure, and a session refresh failing
 and `.single()` finding no row are not reported either.
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.1] — 2026-12-03
+
+### Fixed
+- **A failed call to your server code joins what that code did.** When a Supabase Edge Function or server function wrapped by `@ezlogs/server` fails, the failure report now carries the id the function's work used (its `x-ezlogs-correlation` answer), as a successful call's report already did. EZLogs then shows one action: the failed call and the outside service call behind it ("zenquotes.io: too many requests"), not two. A server that answers no EZLogs id keeps the click's own id.
+
+### Changed
+- **A click's `GET` to an Edge Function is reported too** (never `HEAD`; never a `GET` that shares the click's id, such as a TanStack loader rerun after a save). EZLogs decides from what the server's work did, never the method your app's code picked: work that wrote (a row, an email, a payment) reads as the person's; work that only read is tied to them only when you turned page views on.
+
 ## [0.5.0] — 2026-12-02
 
 ### Added

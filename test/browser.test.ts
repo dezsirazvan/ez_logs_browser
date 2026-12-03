@@ -262,11 +262,11 @@ describe("@ezlogs/browser", () => {
                                          session_id: SESSION, at: expect.any(String) }]);
     });
 
-    it("reports nothing for a read, an unwrapped server, a call outside a click, or without a known person", async () => {
+    it("reports nothing for a HEAD, an unwrapped server, a call outside a click, or without a known person", async () => {
       const fake = await setup(async (url) => (url === ENDPOINT ? new Response(null, { status: 202 }) :
                                                url.includes("plain") ? new Response(null) : wrapped(SERVER_ID)));
       fake.fire("click");
-      await fake.w.fetch("/_serverFn/89b33048", { method: "GET", headers: { Authorization: `Bearer ${TOKEN}` } });
+      await fake.w.fetch("/_serverFn/89b33048", { method: "HEAD", headers: { Authorization: `Bearer ${TOKEN}` } });
       await fake.w.fetch("/_serverFn/plain", { method: "POST", headers: { Authorization: `Bearer ${TOKEN}` } });
       vi.advanceTimersByTime(3_000);
       await fake.w.fetch("/_serverFn/89b33048", { method: "POST", headers: { Authorization: `Bearer ${TOKEN}` } });
@@ -286,6 +286,53 @@ describe("@ezlogs/browser", () => {
       await flush();
       expect(fake.reports()).toEqual([{ kind: "server_call", method: "POST", path: "/functions/v1/send-invoice", status: 200,
                                          correlation_id: SERVER_ID, session_id: SESSION, at: expect.any(String) }]);
+    });
+
+    it("never reports a GET that shares the click's id (a TanStack loader rerun after a save)", async () => {
+      let sent: string | null = null;
+      const fake = await setup(async (url, init) => {
+        if (url === ENDPOINT) return new Response(null, { status: 202 });
+        sent = header(init, "x-correlation-id");
+        return wrapped(sent);
+      });
+      fake.fire("click");
+      await fake.w.fetch("/_serverFn/loader", { method: "GET", headers: { Authorization: `Bearer ${TOKEN}` } });
+      await flush();
+      expect(sent).toMatch(/^ezl_/);
+      expect(fake.reports()).toEqual([]);
+    });
+
+    it("reports an Edge Function's GET too (its work has its own id): EZLogs decides from what it did", async () => {
+      const fn = `${SUPABASE}/functions/v1/send-invoice`;
+      const fake = await setup(async (url) => (url === ENDPOINT ? new Response(null, { status: 202 }) : url === fn ? wrapped(SERVER_ID) : json(200, {})));
+      fake.fire("click");
+      await fake.w.fetch(fn, { method: "GET", headers: { Authorization: `Bearer ${TOKEN}` } });
+      await fake.w.fetch(fn, { method: "HEAD", headers: { Authorization: `Bearer ${TOKEN}` } });
+      await flush();
+      expect(fake.reports()).toEqual([
+        { kind: "server_call", method: "GET", path: "/functions/v1/send-invoice", status: 200, correlation_id: SERVER_ID, session_id: SESSION, at: expect.any(String) },
+      ]);
+    });
+
+    it("reports a failed Edge Function call with the id its work used, so the failure joins its cause", async () => {
+      const fn = `${SUPABASE}/functions/v1/quote`;
+      const fake = await setup(async (url) => (url === ENDPOINT ? new Response(null, { status: 202 }) : url === fn ? wrapped(SERVER_ID, 502) : json(200, {})));
+      fake.fire("click");
+      await fake.w.fetch(fn, { method: "POST", headers: { Authorization: `Bearer ${TOKEN}` } });
+      await flush();
+      expect(fake.reports()).toEqual([expect.objectContaining({ kind: "failure", path: "/functions/v1/quote", status: 502, correlation_id: SERVER_ID })]);
+    });
+
+    it("keeps the click's own id on a failure from a server that answered no EZLogs id", async () => {
+      const fn = `${SUPABASE}/functions/v1/quote`;
+      const fake = await setup(async (url) => (url === ENDPOINT ? new Response(null, { status: 202 }) : url === fn ? wrapped("someone-elses-id", 502) : json(200, {})));
+      fake.fire("click");
+      await fake.w.fetch(fn, { method: "POST", headers: { Authorization: `Bearer ${TOKEN}` } });
+      await flush();
+      const [failed] = fake.reports();
+      expect(failed).toMatchObject({ kind: "failure", status: 502 });
+      expect(failed!.correlation_id).not.toBe("someone-elses-id");
+      expect(failed!.correlation_id).toMatch(/^ezl_\d{13}_[0-9a-f]{8}$/);
     });
 
     it("ignores an answered id that is not EZLogs' own", async () => {

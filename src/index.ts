@@ -9,8 +9,8 @@
  *
  * What it sends, for a call to your Supabase project (database, files, accounts, functions) or to
  * your app's own server functions (`/_serverFn/…`) that failed (status 400 or more, or no answer;
- * a call your app cancelled is not a failure), for a successful sign-out, and for a click's write
- * (POST, PUT, PATCH, DELETE) to your app's server code answered as wrapped by @ezlogs/server:
+ * a call your app cancelled is not a failure), for a successful sign-out, and for a click's call
+ * (a GET only to an Edge Function, never HEAD) to your app's server code answered as wrapped by @ezlogs/server:
  * the method, the table, function or bucket the call was for, the status, Supabase's error code,
  * the time, the click's id (below) and the Supabase session id. Nothing else.
  *
@@ -361,15 +361,23 @@ function start(w: Window, key: string, supabaseOrigin: string, endpoint: string,
         (response) => {
           try {
             if (c.supabase) onAnswer(c, response.status);
-            // A click's write to the app's server code (never a read: GET, HEAD), answered as wrapped by
-            // @ezlogs/server with the click id its database work used: it names who did that work.
-            // EZLogs keeps it only once that work's changes are recorded.
+            // A click's call to the app's server code, answered as wrapped by @ezlogs/server with the id
+            // its work used: it names who did that work. EZLogs decides from what that work did. A GET only
+            // when its work has an id of its own (an Edge Function's): a GET that shares the click's id
+            // (a TanStack loader rerun after a save) is not this click's work of its own; never HEAD.
             const worked = response.headers?.get?.("x-ezlogs-correlation") ?? "";
-            if (c.server && c.correlationId && response.status < 400 && c.method !== "GET" && c.method !== "HEAD" &&
+            const read = c.method === "GET" || c.method === "HEAD";
+            if (c.server && c.correlationId && response.status < 400 && (!read || (c.method === "GET" && worked !== c.correlationId)) &&
                 response.headers?.get?.("x-ezlogs") === "1" && CLICK.test(worked)) {
               const session = c.sessionId ?? lastSession;
               if (session) report({ kind: "server_call", method: c.method, path: c.path, status: response.status,
                                     correlation_id: worked, session_id: session, at: new Date().toISOString() });
+            }
+            // A failure answered by that server code carries the id its work used too, so the failure and
+            // its cause (an outside service that refused) are one action, never two.
+            if (c.server && c.correlationId && response.status >= 400 && response.headers?.get?.("x-ezlogs") === "1" &&
+                CLICK.test(worked)) {
+              c.correlationId = worked;
             }
             onResponse(c, response, report);
           } catch {
