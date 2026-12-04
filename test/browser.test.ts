@@ -262,6 +262,22 @@ describe("@ezlogs/browser", () => {
                                          session_id: SESSION, at: expect.any(String) }]);
     });
 
+    it("dates a server call by when it was made, so it reads before the work it set off", async () => {
+      const fake = await setup(async (url, init) => {
+        if (url === ENDPOINT) return new Response(null, { status: 202 });
+        const id = header(init, "x-correlation-id");
+        await new Promise((r) => setTimeout(r, 900)); // the server works (an outside call, a row) before it answers
+        return wrapped(id);
+      });
+      fake.fire("click");
+      const made = Date.now();
+      const done = fake.w.fetch("/_serverFn/89b33048", { method: "POST", headers: { Authorization: `Bearer ${TOKEN}` } });
+      await vi.advanceTimersByTimeAsync(900);
+      await done;
+      await flush();
+      expect(fake.reports()[0].at).toEqual(new Date(made).toISOString());
+    });
+
     it("reports nothing for a HEAD, an unwrapped server, a call outside a click, or without a known person", async () => {
       const fake = await setup(async (url) => (url === ENDPOINT ? new Response(null, { status: 202 }) :
                                                url.includes("plain") ? new Response(null) : wrapped(SERVER_ID)));

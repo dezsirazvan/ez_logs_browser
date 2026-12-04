@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.5.2] — 2026-12-04
+
+### Fixed
+- **A click's call to your server code reads first, before the work it set off.** Its report (and a failed call's) is dated when the call was made, not when the answer came back, so the action page lists the request, then the outside calls and row changes it made, in the order they happened. Before, a server function that called an outside service and saved a row showed the request last.
+
 ## [0.5.1] — 2026-12-03
 
 ### Fixed

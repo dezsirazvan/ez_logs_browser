@@ -98,6 +98,7 @@ interface Call {
   recordId?: string; // a change to one row named by its id (?id=eq.<id>): the record it was about
   correlationId?: string;
   gesture?: { until: number; inflight: number };
+  started: number; // when the call was made: its report's time, so it reads before the work it set off
 }
 
 const DEFAULT_ENDPOINT = "https://app.ezlogs.io/api/ingest/browser";
@@ -371,7 +372,7 @@ function start(w: Window, key: string, supabaseOrigin: string, endpoint: string,
                 response.headers?.get?.("x-ezlogs") === "1" && CLICK.test(worked)) {
               const session = c.sessionId ?? lastSession;
               if (session) report({ kind: "server_call", method: c.method, path: c.path, status: response.status,
-                                    correlation_id: worked, session_id: session, at: new Date().toISOString() });
+                                    correlation_id: worked, session_id: session, at: new Date(c.started).toISOString() });
             }
             // A failure answered by that server code carries the id its work used too, so the failure and
             // its cause (an outside service that refused) are one action, never two.
@@ -442,7 +443,7 @@ function describe(w: Window, supabaseOrigin: string, input: RequestInfo | URL, i
   const method = String(init?.method || (typeof input === "object" && "method" in input ? (input as Request).method : "GET")).toUpperCase();
   if (!/^[A-Z]{1,10}$/.test(method)) return undefined; // nothing odd ever goes into a report
   const path = serverFunction ? "/_serverFn" : shortPath(url.pathname);
-  const call: Call = { method, path, supabase, server: serverFunction || (supabase && EDGE_FUNCTION.test(path)) };
+  const call: Call = { method, path, supabase, server: serverFunction || (supabase && EDGE_FUNCTION.test(path)), started: Date.now() };
   // The login the call itself carries (a Supabase call; a server function the app sends it to).
   const sessionId = sessionIdOf(headersOf(input, init));
   if (sessionId) call.sessionId = sessionId;
@@ -530,7 +531,7 @@ function onResponse(call: Call, response: Response, report: (r: Report) => void)
 function failure(call: Call, status: number, code: string | undefined): Report {
   const safeCode = code && /^[A-Za-z0-9_]{1,60}$/.test(code) ? code : undefined;
   return { kind: "failure", method: call.method, path: call.path, status, code: safeCode, correlation_id: call.correlationId,
-           session_id: call.sessionId, account: call.account, record_id: call.recordId, at: new Date().toISOString() };
+           session_id: call.sessionId, account: call.account, record_id: call.recordId, at: new Date(call.started).toISOString() };
 }
 
 function correlationId(): string {
