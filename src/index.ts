@@ -330,8 +330,15 @@ function start(w: Window, key: string, supabaseOrigin: string, endpoint: string,
                 !(write && gesture.writes >= GESTURE_CALLS) ? gesture : undefined;
       if (call && g) {
         if (write) g.writes += 1;
-        g.inflight += 1;
-        call.gesture = g;
+        // Only the click's own work keeps its window open: a write, a call to the app's server code,
+        // or a read started in the click's first GESTURE_MS (the data it loads before it saves). A
+        // read started later (a poll every second, a background refetch) is stamped while the window
+        // is open but never extends it, so an unrelated write made later never joins the click.
+        const clickStart = g.ends - GESTURE_MAX_MS;
+        if (write || call.server || now <= clickStart + GESTURE_MS) {
+          g.inflight += 1;
+          call.gesture = g;
+        }
         call.correlationId = g.id;
         // The click's id goes on calls to the app's own server functions (same origin: nothing can
         // refuse it) and on Supabase once it proved it accepts the header. Never on an Edge Function:
@@ -675,18 +682,35 @@ export function groupClicks(): void {
     if (XHR?.prototype) {
       const open = XHR.prototype.open;
       const send = XHR.prototype.send;
-      const marks = new WeakMap<XMLHttpRequest, boolean>();
+      const setHeader = XHR.prototype.setRequestHeader;
+      const marks = new WeakMap<XMLHttpRequest, { same: boolean; write: boolean; own: boolean }>();
       XHR.prototype.open = function (this: XMLHttpRequest, ...openArgs: unknown[]) {
-        try { marks.set(this, sameOrigin(String(openArgs[1]))); } catch { /* fine */ }
+        try {
+          const method = String(openArgs[0] ?? "GET").toUpperCase();
+          marks.set(this, { same: sameOrigin(String(openArgs[1])), write: method !== "GET" && method !== "HEAD", own: false });
+        } catch { /* fine */ }
         return (open as (...a: unknown[]) => void).apply(this, openArgs);
       } as typeof XHR.prototype.open;
+      // The app's own x-correlation-id on this request: ours is never appended to it.
+      XHR.prototype.setRequestHeader = function (this: XMLHttpRequest, name: string, value: string) {
+        try {
+          const mark = marks.get(this);
+          if (mark && String(name).toLowerCase() === "x-correlation-id") mark.own = true;
+        } catch { /* fine */ }
+        return setHeader.call(this, name, value);
+      };
       XHR.prototype.send = function (this: XMLHttpRequest, body?: Document | XMLHttpRequestBodyInit | null) {
         try {
-          const g = marks.get(this) ? active() : undefined;
-          if (g) {
-            this.setRequestHeader("x-correlation-id", g.id);
-            g.inflight += 1;
-            this.addEventListener("loadend", () => settle(g), { once: true });
+          const mark = marks.get(this);
+          const g = mark?.same ? active() : undefined;
+          if (g && mark && !mark.own) {
+            setHeader.call(this, "x-correlation-id", g.id);
+            // A write, or a read started in the click's first GESTURE_MS, keeps the click's window
+            // open; a later read (a poll) never extends it.
+            if (mark.write || Date.now() <= g.ends - GESTURE_MAX_MS + GESTURE_MS) {
+              g.inflight += 1;
+              this.addEventListener("loadend", () => settle(g), { once: true });
+            }
           }
         } catch { /* never break the request */ }
         return send.call(this, body);

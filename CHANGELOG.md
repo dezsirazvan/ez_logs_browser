@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.3] — 2026-12-07
+
+### Fixed
+- **A click never claims an unrelated write.** Calls made while a click's window was open kept it open,
+  so a poll every second kept a click alive for up to 30 seconds, and an autosave or a heartbeat in that
+  time joined the click's action. Now only the click's own work keeps it open: a write, a call to your
+  server code, or a read started in the click's first 2 seconds (the data it loads before it saves).
+- **Your own `x-correlation-id` is never changed.** With `groupClicks()`, an XHR that already carried the
+  header got ours appended to it; it is now left as you set it.
+
 ## [0.5.2] — 2026-12-04
 
 ### Fixed

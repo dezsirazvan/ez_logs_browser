@@ -402,6 +402,20 @@ describe("@ezlogs/browser", () => {
     expect(fake.reports().at(-1)).toMatchObject({ path: "/rest/v1/tags", correlation_id: stamped });
   });
 
+  it("never lets background polling keep a click open: an unrelated write seconds later is not the click's", async () => {
+    const fake = await setup(async (url) => settingsOk(url) ?? json(200, {}));
+    await fake.w.fetch(`${SUPABASE}/rest/v1/x`, { headers: { apikey: "anon" } });
+    await settle();
+    fake.fire("click");
+    // A poll every second, started after the click's first 2 s, never extends it.
+    for (let i = 0; i < 6; i++) {
+      vi.advanceTimersByTime(1_000);
+      await fake.w.fetch(`${SUPABASE}/rest/v1/notifications`);
+    }
+    await fake.w.fetch(`${SUPABASE}/rest/v1/drafts`, { method: "PATCH" }); // an autosave, 6 s later
+    expect(header(fake.calls.at(-1)!.init, "x-correlation-id")).toBeNull();
+  });
+
   it("stamps at most 10 calls of one click", async () => {
     const fake = await setup(async (url) => settingsOk(url) ?? json(201, {}));
     await fake.w.fetch(`${SUPABASE}/rest/v1/x`, { headers: { apikey: "anon" } });
@@ -830,6 +844,16 @@ describe("groupClicks (any stack: one click, one action)", () => {
     await fake.w.fetch("https://api.stripe.com/v1/charges", { method: "POST" });
     expect(header(fake.calls.at(-1)!.init, "x-correlation-id")).toBeNull();
     expect(fake.calls.map((c) => c.url)).toEqual(["https://api.stripe.com/v1/charges"]);
+  });
+
+  it("never adds its id to an XHR that already carries the app's own", async () => {
+    const { fake, FakeXhr } = await grouped();
+    fake.fire("click");
+    const xhr = new FakeXhr();
+    xhr.open("POST", "/orders");
+    xhr.setRequestHeader("x-correlation-id", "theirs-123");
+    xhr.send();
+    expect(xhr.headers["x-correlation-id"]).toBe("theirs-123");
   });
 
   it("starts a new id for the next click", async () => {
