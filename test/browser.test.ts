@@ -128,6 +128,39 @@ describe("@ezlogs/browser", () => {
     expect(JSON.stringify(fake.reports())).not.toMatch(/Secret|confirmed|jane|"10"|"9"/);
   });
 
+  it("reports an update of one row by its id alone that changed no row (row-level security, a gone row), and nothing else", async () => {
+    const answer = (status: number, range?: string) => new Response(null, { status, headers: range ? { "Content-Range": range } : {} });
+    const row = "1fa4eeb7-22bc-4b24-8d5f-12bd220d14a8";
+    const fake = await setup(async (url, init) => {
+      const hit = settingsOk(url);
+      if (hit) return hit;
+      if (url.includes("changed")) return answer(204, "0-0/*");
+      if (url.includes("counted")) return answer(200, "0-0/1");
+      if (url.includes("stripped")) return answer(204);
+      if (url.includes("selected")) return answer(200, "*/0");
+      return answer(204, "*/*");
+    });
+    await fake.w.fetch(`${SUPABASE}/rest/v1/jobs?id=eq.${row}`, { method: "PATCH", headers: { Authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ notes: "Secret" }) });
+    await fake.w.fetch(`${SUPABASE}/rest/v1/selected?id=eq.42&select=*`, { method: "PATCH" }); // .select(), counted: reported, the number never sent
+    await fake.w.fetch(`${SUPABASE}/rest/v1/changed?id=eq.${row}`, { method: "PATCH" }); // a row changed
+    await fake.w.fetch(`${SUPABASE}/rest/v1/counted?id=eq.${row}`, { method: "PATCH" }); // a row changed, counted
+    await fake.w.fetch(`${SUPABASE}/rest/v1/stripped?id=eq.${row}`, { method: "PATCH" }); // no header: nothing known
+    await fake.w.fetch(`${SUPABASE}/rest/v1/jobs?id=eq.${row}`, { method: "DELETE" }); // a second click finds it gone: done
+    await fake.w.fetch(`${SUPABASE}/rest/v1/jobs?id=eq.${row}&deleted_at=is.null`, { method: "PATCH" }); // a guard rightly matches none
+    await fake.w.fetch(`${SUPABASE}/rest/v1/jobs?status=eq.done`, { method: "PATCH" });
+    await fake.w.fetch(`${SUPABASE}/rest/v1/jobs?id=eq.${row}`, { method: "PUT" }); // an upsert
+    await fake.w.fetch(`${SUPABASE}/rest/v1/rpc/close_job`, { method: "POST" });
+    await fake.w.fetch(`${SUPABASE}/rest/v1/jobs?id=eq.${row}`); // a read
+    await flush();
+    const reports = fake.reports();
+    expect(reports.map((r) => [r.method, r.path, r.status, r.code, r.record_id ?? null])).toEqual([
+      ["PATCH", "/rest/v1/jobs", 204, "no_row", row],
+      ["PATCH", "/rest/v1/selected", 200, "no_row", null],
+    ]);
+    expect(reports[0].session_id).toBe(SESSION);
+    expect(JSON.stringify(reports)).not.toMatch(/Secret|"42"/);
+  });
+
   it("keeps only the table, function or bucket of a path: never a file name or an id", async () => {
     const fake = await setup(async (url) => settingsOk(url) ?? json(500, {}));
     await fake.w.fetch(`${SUPABASE}/storage/v1/object/avatars/u1/passport%20scan.png`, { method: "POST" });

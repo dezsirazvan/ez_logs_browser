@@ -9,7 +9,9 @@
  *
  * What it sends, for a call to your Supabase project (database, files, accounts, functions) or to
  * your app's own server functions (`/_serverFn/…`) that failed (status 400 or more, or no answer;
- * a call your app cancelled is not a failure), for a successful sign-out, and for a click's call
+ * a call your app cancelled is not a failure), for an update of one row by its id that changed no row
+ * (Postgres reports no error when row-level security keeps a row from the person, or it is gone; the
+ * answer's Content-Range says no row), for a successful sign-out, and for a click's call
  * (a GET only to an Edge Function, never HEAD) to your app's server code answered as wrapped by @ezlogs/server:
  * the method, the table, function or bucket the call was for, the status, Supabase's error code,
  * the time, the click's id (below) and the Supabase session id. Nothing else.
@@ -96,6 +98,7 @@ interface Call {
   sessionId?: string;
   account?: string;
   recordId?: string; // a change to one row named by its id (?id=eq.<id>): the record it was about
+  oneRow?: boolean; // an update of one row by its id alone: an answer saying no row changed is a lost save
   correlationId?: string;
   gesture?: { until: number; inflight: number };
   started: number; // when the call was made: its report's time, so it reads before the work it set off
@@ -460,7 +463,19 @@ function describe(w: Window, supabaseOrigin: string, input: RequestInfo | URL, i
   }
   const recordId = supabase ? rowIdOf(method, url) : undefined;
   if (recordId) call.recordId = recordId;
+  if (supabase && oneRowChange(method, url)) call.oneRow = true;
   return call;
+}
+
+// An update of one row of a table by its id filter alone (any id: nothing of it is sent), so no row changed
+// means the save was lost. Never a delete (a second click, a retry or another tab finds the row already
+// gone: done, not failed), another filter (a guard like `deleted_at=is.null` rightly matches nothing the
+// second time), a PUT (an upsert writes a row either way) or an RPC.
+function oneRowChange(method: string, url: URL): boolean {
+  if (method !== "PATCH" || !/^\/rest\/v1\/[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(url.pathname)) return false;
+  const keys = [...url.searchParams.keys()];
+  const ids = url.searchParams.getAll("id");
+  return ids.length === 1 && /^eq\..+$/.test(ids[0]!) && keys.every((k) => k === "id" || k === "select");
 }
 
 // A change to one row of a table by its id (PATCH, PUT or DELETE on /rest/v1/<table>?id=eq.<id>):
@@ -514,6 +529,14 @@ function onResponse(call: Call, response: Response, report: (r: Report) => void)
     if (call.sessionId) report({ ...failure(call, response.status, undefined), kind: "sign_out" });
     return;
   }
+  // PostgREST answers a change that touched no row with a success and Content-Range "*/*" ("*/0" when
+  // counted); one that touched a row with "0-0/…". No row for a change to one row by its id is a save
+  // that did not happen, and the person was not told.
+  if (call.oneRow && response.status >= 200 && response.status < 300 &&
+      (response.headers?.get?.("content-range") ?? "").startsWith("*/")) {
+    report(failure(call, response.status, NO_ROW));
+    return;
+  }
   if (response.status < 400) return;
   if (!call.supabase) {
     report(failure(call, response.status, undefined));
@@ -534,6 +557,9 @@ function onResponse(call: Call, response: Response, report: (r: Report) => void)
     report(failure(call, response.status, code));
   }).catch(() => report(failure(call, response.status, undefined)));
 }
+
+// Our own code for a change that touched no row (never a Supabase code): the server words it.
+const NO_ROW = "no_row";
 
 function failure(call: Call, status: number, code: string | undefined): Report {
   const safeCode = code && /^[A-Za-z0-9_]{1,60}$/.test(code) ? code : undefined;

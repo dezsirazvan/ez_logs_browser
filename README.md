@@ -13,7 +13,7 @@ with the EZLogs database install, which records what your app changed and who di
 
 ## What it sends, and what it never sends
 
-| Sent, only for a call that failed, a sign-out, or a click's write to your server code (below) | Never sent |
+| Sent, only for a call that failed (or an update of one row that changed no row, below), a sign-out, or a click's write to your server code (below) | Never sent |
 |---|---|
 | the method (`POST`, `PATCH`, …) | login tokens or any other credential |
 | the table, function or bucket the call was for | passwords, names, any other id or email |
@@ -23,6 +23,14 @@ with the EZLogs database install, which records what your app changed and who di
 | the Supabase session id (below) | |
 | for a failed sign-in, sign-up, sign-in link or password reset: the email typed into it, so you see which account was tried | |
 | for a failed change to one row by its id (`PATCH`/`PUT`/`DELETE` with `?id=eq.<id>`): that database id when it is a UUID or a ULID (never a number), so the failure shows on that record's page | |
+
+An update of one row by its id alone (`PATCH` with `?id=eq.<id>`, no other filter) that Supabase answered
+with a success but no row changed (its `Content-Range` says `*/…`: row-level security kept the row from the
+person, a trigger skipped it, or the row is gone) counts as a call that failed (0.6.0): Postgres reports no
+error there, so without it the save was lost without a trace. Same fields as any failure, with the code
+`no_row`. Not reported: a delete (a second click or a retry finds the row already gone, which is done, not
+failed), an update with another filter (a guard such as `deleted_at=is.null` rightly matches nothing the
+second time), and an answer without the header.
 
 It reads no request body, except the `email` field of a failed account call (never its password).
 Successful calls are not reported, except a sign-out and one more: a click's call to your app's own

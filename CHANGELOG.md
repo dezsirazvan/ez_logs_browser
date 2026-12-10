@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.6.0] — 2026-12-10
+
+### Added
+- **A save the database silently skipped is reported.** When your app updates one row by its id alone
+  (`PATCH` with `?id=eq.<id>`) and Supabase answers with a success but no row changed (its `Content-Range`
+  is `*/…`), the module reports it as a failed call with the code `no_row`. Postgres reports no error when
+  row-level security keeps a row from the person, a trigger skips it, or the row is gone, so these saves
+  were lost without a trace; EZLogs now shows "Couldn't save job" for that person and that record. Nothing
+  new is sent: the same fields as any failure. Not reported: a delete (a second click finds the row gone:
+  done, not failed), an update with another filter, an answer without the header.
+
 ## [0.5.3] — 2026-12-07
 
 ### Fixed
