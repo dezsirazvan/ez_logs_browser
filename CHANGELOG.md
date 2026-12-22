@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.7.0] — 2026-12-22
+
+### Added
+- **An insert or update made with `.single()` that saved nothing is reported.** When your app inserts or
+  updates a table (`POST`, `PATCH` or `PUT` on `/rest/v1/<table>`) with `.single()` and the change did not touch
+  exactly one row, Supabase answers `406` with the code `PGRST116` and saves nothing (it changes no row, or rolls
+  back the rows it changed), and your app gets an error. The module now reports it as a failed call: with the
+  code `no_row` when Supabase says it found no row, else with `PGRST116`. EZLogs shows "Couldn't update vote",
+  why: "no row was changed (row-level security, a trigger, or the row is gone)". Before, every `406 PGRST116`
+  was dropped, so a vote that was never saved left no trace. Nothing new is sent: the same fields as any
+  failure. Supabase's `details` is read in the browser only to tell "no row" from "several rows"; it is never sent.
+- Only from supabase-js 2.100.1 on, read from the call's own `X-Client-Info` header (`supabase-js-web/2.100.1`):
+  up to 2.100.0, `.maybeSingle()` on a change sends the same request as `.single()` and the client itself turns
+  "no row" into no error, so the module cannot tell a failure from a change your app accepts. With an older
+  supabase-js, no header or another client, it is dropped as in 0.6.0.
+- Not reported, as before: a delete (a row already gone is done, not failed), and a read or a database function
+  (`.rpc()`) with `.single()` finding no row (that is how apps ask "does it exist?").
+
 ## [0.6.0] — 2026-12-10
 
 ### Added

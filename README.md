@@ -32,6 +32,13 @@ error there, so without it the save was lost without a trace. Same fields as any
 failed), an update with another filter (a guard such as `deleted_at=is.null` rightly matches nothing the
 second time), and an answer without the header.
 
+An insert or update of a table made with `.single()` (`POST`, `PATCH` or `PUT` on `/rest/v1/<table>`) that
+Supabase answered `406` with the code `PGRST116` saved nothing, and counts as a call that failed (0.7.0): with the
+code `no_row` when Supabase says it found no row, else `PGRST116`. Supabase's `details` is read in the browser only
+to tell those apart, never sent. Only when the call's own `X-Client-Info` header says supabase-js 2.100.1 or later:
+up to 2.100.0, `.maybeSingle()` on a change sends the same request and the client accepts "no row" itself, so with an
+older supabase-js (or no header) it is dropped as before. A delete is never reported this way (a row already gone is done).
+
 It reads no request body, except the `email` field of a failed account call (never its password).
 Successful calls are not reported, except a sign-out and one more: a click's call to your app's own
 server code (`/_serverFn/…`, or an Edge Function; a `GET` only to an Edge Function, never `HEAD`)
@@ -42,7 +49,7 @@ payment made) reads as that person's; work that only read is tied to them only w
 views on. A failed call to that server code carries the same id (0.5.1), so the failure and the
 outside call behind it read as one action. A call your
 app cancelled (navigation, unmount, an abort signal) is not a failure, and a session refresh failing
-and `.single()` finding no row are not reported either.
+and a read (or a database function) with `.single()` finding no row are not reported either.
 
 **Who it was.** Supabase puts a random `session_id` inside each login token. The module reads that
 one field from the call's token, in the browser, and sends only it; the token never leaves. A
@@ -100,6 +107,13 @@ Lovable, Cursor and Codex read:
 
 Your browser key is on the EZLogs install page. It is public by design (it sits in your app's
 JavaScript): it can only send failure reports, never read anything.
+
+## Turn it off
+
+- **Now, without a deploy:** revoke this app's browser key on EZLogs' **Install & keys** page. From that moment
+  EZLogs refuses and keeps nothing it sends.
+- **Remove it:** delete the `init` file and its import, then `npm uninstall @ezlogs/browser` (an AI builder does
+  it when asked to "remove EZLogs").
 
 ## Page views (optional, 0.3.0; records 0.3.1)
 

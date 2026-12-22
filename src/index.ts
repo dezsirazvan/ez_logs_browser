@@ -9,9 +9,10 @@
  *
  * What it sends, for a call to your Supabase project (database, files, accounts, functions) or to
  * your app's own server functions (`/_serverFn/…`) that failed (status 400 or more, or no answer;
- * a call your app cancelled is not a failure), for an update of one row by its id that changed no row
- * (Postgres reports no error when row-level security keeps a row from the person, or it is gone; the
- * answer's Content-Range says no row), for a successful sign-out, and for a click's call
+ * a call your app cancelled is not a failure; `.single()` finding no row only for an insert or update of a
+ * table, from supabase-js 2.100.1), for
+ * an update of one row by its id that changed no row (Postgres reports no error when row-level security keeps
+ * a row from the person, or it is gone; the answer's Content-Range says no row), for a successful sign-out, and for a click's call
  * (a GET only to an Edge Function, never HEAD) to your app's server code answered as wrapped by @ezlogs/server:
  * the method, the table, function or bucket the call was for, the status, Supabase's error code,
  * the time, the click's id (below) and the Supabase session id. Nothing else.
@@ -99,6 +100,7 @@ interface Call {
   account?: string;
   recordId?: string; // a change to one row named by its id (?id=eq.<id>): the record it was about
   oneRow?: boolean; // an update of one row by its id alone: an answer saying no row changed is a lost save
+  single?: boolean; // a 406 PGRST116 can only be `.single()`: an insert or update by supabase-js 2.100.1 or later
   correlationId?: string;
   gesture?: { until: number; inflight: number };
   started: number; // when the call was made: its report's time, so it reads before the work it set off
@@ -464,7 +466,20 @@ function describe(w: Window, supabaseOrigin: string, input: RequestInfo | URL, i
   const recordId = supabase ? rowIdOf(method, url) : undefined;
   if (recordId) call.recordId = recordId;
   if (supabase && oneRowChange(method, url)) call.oneRow = true;
+  if (supabase && /^(?:POST|PATCH|PUT)$/.test(method) && /^\/rest\/v1\/[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(url.pathname) &&
+      singleOnly(headersOf(input, init)?.get("x-client-info"))) call.single = true;
   return call;
+}
+
+// supabase-js up to 2.100.0 sends `.maybeSingle()` on a change as it sends `.single()` and turns "0 rows" into no
+// error itself; from 2.100.1 `.maybeSingle()` asks for a list, so a change answered 406 PGRST116 was `.single()`,
+// and the app was told it failed. Read from the client's own header (`supabase-js-web/2.100.1`); anything else
+// (no header, another client, an older or a pre-release version) leaves it unknown.
+function singleOnly(clientInfo: string | null | undefined): boolean {
+  const v = clientInfo?.match(/^supabase-js-[a-z-]{0,20}\/(\d{1,4})\.(\d{1,4})\.(\d{1,4})$/);
+  if (!v) return false;
+  const [major, minor, patch] = [Number(v[1]), Number(v[2]), Number(v[3])];
+  return major > 2 || (major === 2 && (minor > 100 || (minor === 100 && patch >= 1)));
 }
 
 // An update of one row of a table by its id filter alone (any id: nothing of it is sent), so no row changed
@@ -546,14 +561,22 @@ function onResponse(call: Call, response: Response, report: (r: Report) => void)
   // what was typed.
   response.clone().text().then((text) => {
     let code: string | undefined;
+    let details = "";
     try {
       const body = JSON.parse(text.slice(0, 4_000));
       code = [body?.error_code, body?.code].find((v) => typeof v === "string");
+      if (typeof body?.details === "string") details = body.details; // read here only, never sent
     } catch {
       // not JSON: status only
     }
-    // `.single()` finding no row is how many apps ask "does it exist?", not a failure.
-    if (response.status === 406 && code === "PGRST116") return;
+    // `.single()` that did not get exactly one row. On a read (or a database function) it is how many apps
+    // ask "does it exist?", not a failure. On an insert or update of a table by a client where only `.single()`
+    // can get it, nothing was saved (PostgREST changes no row, or rolls back the rows it changed) and the app was
+    // told: reported, as `no_row` when PostgREST says it found no row. Never a delete: a row already gone is done.
+    if (response.status === 406 && code === "PGRST116") {
+      if (!call.single) return;
+      if (/\b0 rows\b/.test(details)) code = NO_ROW;
+    }
     report(failure(call, response.status, code));
   }).catch(() => report(failure(call, response.status, undefined)));
 }

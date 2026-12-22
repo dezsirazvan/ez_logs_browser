@@ -244,6 +244,45 @@ describe("@ezlogs/browser", () => {
     expect(fake.reports()).toEqual([]);
   });
 
+  it("reports an insert or update that .single() found no row for, only from a supabase-js where .maybeSingle() can't", async () => {
+    const row = "0b6e1f2a-3c4d-4e5f-8a9b-0c1d2e3f4a5b";
+    // PostgREST 12's words, an older one's, a change that matched two rows (rolled back), and none at all.
+    const none = { code: "PGRST116", message: "Cannot coerce the result to a single JSON object", details: "The result contains 0 rows" };
+    const fake = await setup(async (url) =>
+      url.includes("/rest/v1/cards") ? json(406, { code: "PGRST116", details: "Results contain 0 rows, application/vnd.pgrst.object+json requires 1 row" }) :
+      url.includes("/rest/v1/players") ? json(406, { code: "PGRST116", details: "The result contains 2 rows" }) :
+      url.includes("/rest/v1/teams") ? json(406, { code: "PGRST116" }) :
+      json(406, none));
+    const as = (client: string | undefined, extra: Record<string, string> = {}) =>
+      ({ ...(client === undefined ? {} : { "X-Client-Info": client }), ...extra });
+    const call = (path: string, method: string, client?: string, extra?: Record<string, string>) =>
+      fake.w.fetch(`${SUPABASE}${path}`, { method, headers: as(client, extra) });
+    await call("/rest/v1/scrum_votes?session_id=eq.s1&user_id=eq.u1", "PATCH", "supabase-js-web/2.100.1", { Authorization: `Bearer ${TOKEN}` });
+    await call(`/rest/v1/cards?id=eq.${row}&select=*`, "PUT", "supabase-js-node/2.119.2");
+    await call("/rest/v1/players?room=eq.r1", "PATCH", "supabase-js-web/3.0.0");
+    await call("/rest/v1/teams?on_conflict=name", "POST", "supabase-js-/2.101.0");
+    // Not reported: .maybeSingle() may have sent it (up to 2.100.0), the client is unknown, or it is no insert or update.
+    await call("/rest/v1/votes?a=eq.1", "PATCH", "supabase-js-web/2.100.0");
+    await call("/rest/v1/votes?a=eq.2", "PATCH", "supabase-js-web/2.86.0");
+    await call("/rest/v1/votes?a=eq.3", "PATCH", "supabase-js-web/1.35.7");
+    await call("/rest/v1/votes?a=eq.4", "PATCH");
+    await call("/rest/v1/votes?a=eq.5", "PATCH", "supabase-js-web/2.100.1-canary.3");
+    await call("/rest/v1/votes?a=eq.6", "PATCH", "postgrest-js/2.119.2");
+    await call("/rest/v1/votes?a=eq.7", "PATCH", "supabase-js-web/latest");
+    await call(`/rest/v1/votes?id=eq.${row}`, "DELETE", "supabase-js-web/2.119.2"); // a row already gone is done
+    await call("/rest/v1/votes?id=eq.7", "GET", "supabase-js-web/2.119.2"); // a read: the app's own "does it exist?"
+    await call("/rest/v1/rpc/current_vote", "POST", "supabase-js-web/2.119.2"); // a database function
+    await flush();
+    expect(fake.reports().map((r) => [r.method, r.path, r.status, r.code, r.record_id ?? null])).toEqual([
+      ["PATCH", "/rest/v1/scrum_votes", 406, "no_row", null],
+      ["PUT", "/rest/v1/cards", 406, "no_row", row],
+      ["PATCH", "/rest/v1/players", 406, "PGRST116", null],
+      ["POST", "/rest/v1/teams", 406, "PGRST116", null],
+    ]);
+    expect(fake.reports()[0].session_id).toBe(SESSION);
+    expect(JSON.stringify(fake.reports())).not.toMatch(/rows|coerce|s1|u1|supabase-js/);
+  });
+
   it("reports a successful sign-out with its session id only, and no other success", async () => {
     const fake = await setup(async (url) => new Response(null, { status: url.includes("logout") ? 204 : 200 }));
     await fake.w.fetch(`${SUPABASE}/rest/v1/tasks`, { method: "POST", headers: { Authorization: `Bearer ${TOKEN}` } });
