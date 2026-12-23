@@ -153,6 +153,17 @@ keep an activity log of who did what in our app. EZLogs processes it for us, hos
 the EU, sending what a person opens may need their consent unless it is needed for the service you
 give them: you decide, as the controller.
 
+## Deploys
+
+From 0.8.0, once per open tab, after the first call that carries a person's login, the module sends which
+build of your app the tab runs: a 12-character hash of the address of your app's own entry script (the
+`<script type="module" src>` Vite writes, same origin, path only), the session id and how long the tab has
+been open. Vite names the entry after its content and everything it loads, so a deploy changes the hash, a
+reload does not, and every page of one build has the same one. EZLogs uses it only to date your deploys and
+say what each one changed for real people. Never a script's address or content; nothing for a person who
+isn't signed in; nothing from a dev server (an editor's preview) or from classic scripts (a Next.js app
+dates its deploys with its EZLogs server agent).
+
 ## One click, one action, for any app (0.4.0)
 
 For a Rails or Next.js app with an EZLogs agent on its server (no Supabase needed): a click that

@@ -10,11 +10,15 @@ const SETTINGS = `${SUPABASE}/auth/v1/settings`;
 type Handler = (url: string, init?: RequestInit) => Promise<Response>;
 
 // A minimal browser window: fetch, document events, location, page lifecycle.
-function fakeWindow(handler: Handler) {
+function fakeWindow(handler: Handler, scripts?: string[]) {
   const listeners: Record<string, ((e: unknown) => void)[]> = {};
   const calls: { url: string; init?: RequestInit; input: RequestInfo | URL }[] = [];
   const doc = {
     visibilityState: "visible",
+    // "classic:<src>" is a classic script (Next.js, webpack); anything else an entry module script.
+    ...(scripts ? { querySelectorAll: (sel: string) => scripts
+      .filter((src) => !src.startsWith("classic:") || !sel.includes('type="module"'))
+      .map((src) => ({ getAttribute: (n: string) => (n === "src" ? src.replace(/^classic:/, "") : null) })) } : {}),
     addEventListener: (type: string, fn: (e: unknown) => void) => { (listeners[type] ??= []).push(fn); },
   };
   const w = {
@@ -33,6 +37,7 @@ function fakeWindow(handler: Handler) {
       replaceState(_s: unknown, _t: string, url?: string) { if (url) w.location.pathname = new URL(url, w.location.href).pathname; },
     },
     document: doc,
+    performance: { now: () => 4200.4 } as { now?: () => number },
     addEventListener: (type: string, fn: (e: unknown) => void) => { (listeners[type] ??= []).push(fn); },
   };
   return {
@@ -71,11 +76,12 @@ describe("@ezlogs/browser", () => {
     delete (globalThis as { window?: unknown }).window;
   });
 
-  async function setup(handler: Handler, options: { pages?: string[] } = {}) {
-    const fake = fakeWindow(handler);
+  async function setup(handler: Handler, options: { pages?: string[]; scripts?: string[] } = {}) {
+    const { scripts, ...rest } = options;
+    const fake = fakeWindow(handler, scripts);
     (globalThis as { window?: unknown }).window = fake.w;
     const { init } = await load();
-    init({ key: "ezlpub_test", supabaseUrl: SUPABASE, endpoint: ENDPOINT, ...options });
+    init({ key: "ezlpub_test", supabaseUrl: SUPABASE, endpoint: ENDPOINT, ...rest });
     await settle();
     return fake;
   }
@@ -671,6 +677,77 @@ describe("@ezlogs/browser", () => {
     init({ key: "ezlpub_x", supabaseUrl: SUPABASE });
     expect(fake.w.fetch).toBe(patched);
   });
+  describe("the build a tab runs (version)", () => {
+    const ok = async (url: string) => settingsOk(url) ?? json(200, []);
+    const signedIn = (fake: Awaited<ReturnType<typeof setup>>) =>
+      fake.w.fetch(`${SUPABASE}/rest/v1/tasks?select=*`, { headers: { apikey: "anon", Authorization: `Bearer ${TOKEN}` } });
+    const versions = (fake: Awaited<ReturnType<typeof setup>>) => fake.reports().filter((r: { kind: string }) => r.kind === "version");
+    const APP = ["/assets/index-BkX9aP2q.js", "https://app.example.com/assets/vendor-C1d2E3f4.js"];
+
+    it("sends once per tab, from a signed-in person, the hash of the app's own entry script and how long the tab has been open", async () => {
+      const fake = await setup(ok, { scripts: APP });
+      await signedIn(fake);
+      await signedIn(fake);
+      vi.advanceTimersByTime(1_500);
+      await settle();
+      const sent = versions(fake);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toEqual({ kind: "version", version: expect.stringMatching(/^[0-9a-f]{12}$/), session_id: SESSION,
+                                age: 4200 });
+      expect(JSON.stringify(sent[0])).not.toContain("index-");
+    });
+
+    it("sends nothing for a person who isn't signed in, or an app with no script of its own", async () => {
+      const anonymous = await setup(ok, { scripts: APP });
+      await anonymous.w.fetch(`${SUPABASE}/rest/v1/tasks?select=*`, { headers: { apikey: "anon" } });
+      vi.advanceTimersByTime(1_500);
+      await settle();
+      expect(versions(anonymous)).toEqual([]);
+
+      const elsewhere = await setup(ok, { scripts: ["https://cdn.other.com/lib-9a8b7c6d.js"] });
+      await signedIn(elsewhere);
+      vi.advanceTimersByTime(1_500);
+      await settle();
+      expect(versions(elsewhere)).toEqual([]);
+    });
+
+    it("sends nothing from a dev server (an editor's preview, localhost), whose scripts carry no content hash", async () => {
+      const dev = await setup(ok, { scripts: ["/@vite/client", "/src/main.tsx", "/assets/vendor-components.js"] });
+      await signedIn(dev);
+      vi.advanceTimersByTime(1_500);
+      await settle();
+      expect(versions(dev)).toEqual([]);
+    });
+
+    it("sends nothing from classic scripts (Next.js route chunks differ by page) or where the tab cannot tell its age", async () => {
+      const next = await setup(ok, { scripts: ["classic:/_next/static/chunks/turbopack-1_ak2j2opwcyt.js", "classic:/_next/static/chunks/app/page-3f9a1c2b7d.js"] });
+      await signedIn(next);
+      vi.advanceTimersByTime(1_500);
+      await settle();
+      expect(versions(next)).toEqual([]);
+
+      const ageless = await setup(ok, { scripts: APP });
+      ageless.w.performance = {};
+      await signedIn(ageless);
+      vi.advanceTimersByTime(1_500);
+      await settle();
+      expect(versions(ageless)).toEqual([]);
+    });
+
+    it("is the same build after a reload (order and query strings aside) and another one after a deploy", async () => {
+      const hashOf = async (scripts: string[]) => {
+        const fake = await setup(ok, { scripts });
+        await signedIn(fake);
+        vi.advanceTimersByTime(1_500);
+        await settle();
+        return versions(fake)[0].version;
+      };
+      const first = await hashOf(APP);
+      expect(await hashOf([...APP].reverse().map((s) => `${s}?t=1`))).toBe(first);
+      expect(await hashOf(["/assets/index-Zz81QqPm.js", APP[1]])).not.toBe(first);
+    });
+  });
+
   describe("page views (pages)", () => {
     const PAGES = ["/", "/board", "/tasks", "/tasks/:id", "/tasks/new", "/files/*", "/u/$name", "not a route", "/a/Bad Word"];
     const ok = async (url: string) => settingsOk(url) ?? json(200, []);

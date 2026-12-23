@@ -46,6 +46,11 @@
  * its first 5 seconds (names only, never what was read). Never a query string, a fragment, a title
  * or anything on the page. Nothing for a person who isn't signed in. Nothing is stored on the device.
  *
+ * Deploys (0.8.0): once per open tab, after the first call carrying a person's login, which build of
+ * your app the tab runs: a short hash of the address of your app's own entry script (Vite names it after
+ * its content, so a deploy changes it), the session id and how long the tab has been open. EZLogs uses it only
+ * to see when you deployed, so it can say what each deploy changed. Never a script's address or content.
+ *
  * It never throws, never changes or retries your app's calls, and does nothing on the server. If
  * EZLogs is down, slow or blocked, your app works exactly the same.
  */
@@ -77,6 +82,15 @@ interface Report {
   account?: string; // a failed account call: the email typed into it
   record_id?: string; // a failed change to one row by its id: that id, never another filter or value
   at: string;
+}
+
+// Which build of the app this tab runs (0.8.0): once per tab, from a signed-in person, so EZLogs can
+// date a deploy. A short hash of the app's own script addresses, never anything a person typed or saw.
+interface VersionReport {
+  kind: "version";
+  version: string;
+  session_id: string;
+  age: number; // ms since the tab loaded the build (the server dates it by its own clock), not since sign-in
 }
 
 interface PageViewReport {
@@ -157,7 +171,9 @@ export function init(options: InitOptions): void {
 function start(w: Window, key: string, supabaseOrigin: string, endpoint: string, routes: Route[] | undefined): void {
   const original: Fetch = w.fetch;
   const send: Fetch = (...args) => original.apply(w, args);
-  const queue: Array<Report | PageViewReport> = [];
+  const queue: Array<Report | PageViewReport | VersionReport> = [];
+  const build = buildOf(w);
+  let buildSent = false;
   const recent = new Map<string, number>();
   let sentThisMinute = 0;
   let minuteStart = Date.now();
@@ -274,6 +290,12 @@ function start(w: Window, key: string, supabaseOrigin: string, endpoint: string,
     }
     if (status < 200 || status >= 300) return;
     lastSession = call.sessionId;
+    const age = build && call.sessionId && !buildSent ? tabAge(w) : undefined;
+    if (build && call.sessionId && age !== undefined) {
+      buildSent = true;
+      queue.push({ kind: "version", version: build, session_id: call.sessionId, age });
+      timer ??= setTimeout(flush, 1_000);
+    }
     onRead(call);
   };
   const onRead = (call: Call) => {
@@ -588,6 +610,60 @@ function failure(call: Call, status: number, code: string | undefined): Report {
   const safeCode = code && /^[A-Za-z0-9_]{1,60}$/.test(code) ? code : undefined;
   return { kind: "failure", method: call.method, path: call.path, status, code: safeCode, correlation_id: call.correlationId,
            session_id: call.sessionId, account: call.account, record_id: call.recordId, at: new Date(call.started).toISOString() };
+}
+
+// The build this tab runs: a hash of the addresses of the app's own entry scripts (`<script type="module"
+// src>`, same origin, path only, sorted). Vite (a Vite SPA, TanStack Start) names the entry after its content
+// and the content of everything it loads (index-BkX9aP2q.js), so a deploy changes it, a reload does not, and
+// every page of one build has the same one. Never a preload or a route's chunk: those differ by the page a
+// person opens first. Only names carrying such a hash count: a dev server (an editor's preview, localhost)
+// serves /src/main.tsx and /@vite/client, so it has no build and sends nothing. Classic scripts (Next.js,
+// webpack) send nothing: their route chunks are scripts too; a Next.js app dates deploys with its server agent.
+function buildOf(w: Window): string | undefined {
+  try {
+    const origin = w.location.origin;
+    const paths = new Set<string>();
+    const doc = w.document;
+    if (!doc) return undefined;
+    const sources: string[] = [];
+    for (const el of Array.from(doc.querySelectorAll('script[type="module"][src]'))) {
+      const src = el.getAttribute("src");
+      if (src) sources.push(src);
+    }
+    for (const src of sources) {
+      const url = new URL(src, w.location.href);
+      if (url.origin === origin && url.pathname.length <= 500 && builtName(url.pathname)) paths.add(url.pathname);
+    }
+    if (paths.size === 0) return undefined;
+    const text = [...paths].sort().join("\n");
+    return fnv(text, 0x811c9dc5) + fnv(text, 0x050c5d1f).slice(0, 4);
+  } catch {
+    return undefined;
+  }
+}
+
+// A file named after its content: a run of 8 or more name characters with a digit or both cases, right
+// before .js (index-BkX9aP2q.js, main-app-0f3a1b2c3d4e.js, app.3f9a1c2b.mjs), never a plain word (vendor-components.js).
+const BUILT = /[.\-_]([A-Za-z0-9_-]{8,})\.m?js$/;
+function builtName(path: string): boolean {
+  const token = path.match(BUILT)?.[1];
+  return !!token && (/\d/.test(token) || (/[a-z]/.test(token) && /[A-Z]/.test(token)));
+}
+
+// How long this tab has been open (ms), by the tab's own monotonic clock: never the device's wall clock,
+// which may be off by hours. Undefined where the browser cannot say.
+function tabAge(w: Window): number | undefined {
+  const now = w.performance?.now?.();
+  return typeof now === "number" && Number.isFinite(now) && now >= 0 ? Math.round(now) : undefined;
+}
+
+function fnv(text: string, seed: number): string {
+  let h = seed >>> 0;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, "0");
 }
 
 function correlationId(): string {

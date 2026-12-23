@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.8.0] — 2026-12-23
+
+### Added
+- **EZLogs sees when you deploy your app.** Once per open tab, after the first call that carries a person's
+  login, the module sends which build the tab runs: a 12-character hash of the address of your app's own
+  entry script (`<script type="module" src>`, same origin, path only), the session id and how long the tab has
+  been open (EZLogs dates it by its own clock, never the device's). Vite (a Vite app, TanStack Start) names the
+  entry after its content and everything it loads (`index-BkX9aP2q.js`), so a deploy changes the hash, a
+  reload does not, and every page of one build has the same one. EZLogs
+  then says what each deploy changed for real people ("Since the 15:10 deploy, saving a task works again"), in
+  the Dashboard, the Timeline, the morning email and over MCP, as it already does for Rails and Next.js apps.
+- Nothing for a person who isn't signed in; nothing from a dev server (an editor's preview) or from classic
+  scripts (Next.js: its route chunks differ by page; a Next.js app dates deploys with its server agent). Never
+  a script's address, its content, or anything on the page. EZLogs keeps only the build and when it was first
+  and last seen; the report is never stored as an event, counts only from a session your database recorded,
+  and a day's new builds are capped per app and per person.
+
 ## [0.7.0] — 2026-12-22
 
 ### Added
